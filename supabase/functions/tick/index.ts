@@ -12,9 +12,9 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 });
 
 const MAX_NEW_PER_TICK = 20;      // jaga-jaga biar nggak nge-blast
-const MAX_PENDING_PER_TICK = 25;
+const MAX_PENDING_PER_TICK = 8;   // dicek tiap 15 detik, jadi cukup sedikit per putaran
 const PENDING_TTL = 3 * DAY;      // lead yang nggak bales 3 hari -> expired
-const TIME_BUDGET_MS = 45_000;
+const TIME_BUDGET_MS = 12_000;    // cron jalan tiap 15 detik
 
 type Automation = {
   id: string; name: string; media_id: string | null; keywords: string[];
@@ -42,6 +42,17 @@ Deno.serve(async (req) => {
   if (!secret || req.headers.get("x-cron-secret") !== secret) {
     return new Response("forbidden", { status: 403 });
   }
+  // cegah 2 tick jalan barengan (biar nggak ada DM dobel)
+  const { data: gotLock } = await db.rpc("try_tick_lock");
+  if (!gotLock) return Response.json({ ok: true, skipped: "tick lain masih jalan" });
+  try {
+    return await runTick();
+  } finally {
+    await db.rpc("release_tick_lock");
+  }
+});
+
+async function runTick(): Promise<Response> {
   const started = Date.now();
   const outOfTime = () => Date.now() - started > TIME_BUDGET_MS;
   const stats = { newLeads: 0, dmsOpened: 0, linksSent: 0, followPrompts: 0, errors: 0 };
@@ -175,7 +186,7 @@ Deno.serve(async (req) => {
     await log(stats.errors ? "warn" : "info", "Tick selesai", stats);
   }
   return Response.json({ ok: true, ...stats, ms: Date.now() - started });
-});
+}
 
 async function openConversation(a: Automation, lead: Lead, ctx: ig.Ctx, stats: Record<string, number>) {
   const vars = { username: lead.commenter_username ?? "" };
