@@ -72,7 +72,25 @@ export async function resolveAccount(rawToken: string): Promise<Resolved> {
   // Token Facebook (EAA…)
   const expiresAt = await fbExpiry(token);
 
-  // a) token yang langsung mewakili akun IG (Unified login)
+  // a) Unified login: Business Integration System User token -> akun IG yang di-assign
+  try {
+    // deno-lint-ignore no-explicit-any
+    const r: any = await call("facebook", "GET", "me/assigned_instagram_accounts", token, { query: { fields: "id,username" } });
+    const acc = (r.data ?? [])[0];
+    if (acc?.id) {
+      let username = acc.username ?? "";
+      if (!username) {
+        try {
+          const u = await call<{ username?: string }>("facebook", "GET", acc.id, token, { query: { fields: "username" } });
+          username = u.username ?? "";
+        } catch { /* biarin kosong */ }
+      }
+      return { token, host: "facebook", igId: acc.id, msgNode: acc.id, username, expiresAt, mode: "unified-login" };
+    }
+    tried.push(`assigned_instagram_accounts: ${(r.data ?? []).length} akun`);
+  } catch (e) { tried.push(`assigned_instagram_accounts: ${String(e)}`); }
+
+  // b) token yang langsung mewakili akun IG
   try {
     const me = await call<{ id: string; username?: string }>("facebook", "GET", "me", token, { query: { fields: "id,username" } });
     if (me.username) {
