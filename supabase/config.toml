@@ -1,0 +1,8 @@
+project_id = "ig-autodm"
+
+# Cuma bagian yang relevan; sisanya pakai default Supabase.
+[functions.tick]
+verify_jwt = false   # diamankan pakai header x-cron-secret
+
+[functions.admin]
+verify_jwt = false   # dicek manual di dalam fungsi (harus login + terdaftar di app_admins)
