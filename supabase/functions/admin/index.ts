@@ -33,28 +33,31 @@ Deno.serve(async (req) => {
     if (action === "save_token") {
       const token = String(p.token ?? "").trim();
       if (!token) return json({ error: "Token kosong" }, 400);
-      const me = await ig.getMe(token);
-      // Coba langsung tuker ke long-lived via refresh (token dari dashboard Meta biasanya udah long-lived 60 hari)
-      let finalToken = token;
-      let expires: string | null = null;
-      try {
-        const r = await ig.refreshToken(token);
-        finalToken = r.access_token;
-        expires = new Date(Date.now() + r.expires_in * 1000).toISOString();
-      } catch { /* token baru dibuat <24 jam belum bisa di-refresh, nggak apa-apa */ }
+      const r = await ig.resolveAccount(token);
       await db.from("ig_account").upsert({
-        id: 1, ig_user_id: me.user_id, username: me.username, access_token: finalToken,
-        token_expires_at: expires, token_refreshed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        id: 1, ig_user_id: r.igId, username: r.username, access_token: r.token,
+        api_host: r.host, msg_node: r.msgNode,
+        token_expires_at: r.expiresAt, token_refreshed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       });
-      return json({ ok: true, username: me.username, ig_user_id: me.user_id });
+      const test = await ig.selfTest(r);
+      await db.from("run_log").insert({ level: "info", message: "Token disimpan", detail: { mode: r.mode, host: r.host, username: r.username, test } });
+      return json({ ok: true, username: r.username, ig_user_id: r.igId, mode: r.mode, test });
     }
 
     const { data: acct } = await db.from("ig_account").select("*").maybeSingle();
     if (!acct) return json({ error: "Simpan token IG dulu di menu Pengaturan" }, 400);
+    const ctx: ig.Ctx = {
+      token: acct.access_token, host: (acct.api_host ?? "instagram") as ig.Host,
+      igId: acct.ig_user_id, msgNode: acct.msg_node ?? acct.ig_user_id,
+    };
 
     if (action === "list_media") {
-      const media = await ig.listMedia(acct.access_token, acct.ig_user_id, Math.min(Number(p.limit) || 18, 50));
+      const media = await ig.listMedia(ctx, Math.min(Number(p.limit) || 18, 50));
       return json({ media });
+    }
+
+    if (action === "self_test") {
+      return json({ test: await ig.selfTest(ctx) });
     }
 
     if (action === "run_now") {
@@ -68,6 +71,8 @@ Deno.serve(async (req) => {
 
     return json({ error: "Aksi nggak dikenal" }, 400);
   } catch (e) {
-    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    const message = e instanceof Error ? e.message : String(e);
+    await db.from("run_log").insert({ level: "error", message: `Admin ${action} gagal`, detail: { message } });
+    return json({ error: message }, 500);
   }
 });

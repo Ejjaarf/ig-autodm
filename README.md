@@ -24,14 +24,14 @@ supabase/    → database + backend (edge functions + cron tiap 1 menit)
 
 1. Buka **developers.facebook.com → My Apps → Create App**.
 2. Pilih use case **"Manage messaging & content on Instagram"**. Kalau ditanya, pilih tipe app **Business**. Nyambungin ke business portfolio PT. Suragja boleh, tapi nggak wajib.
-3. Masuk ke app → menu **Instagram → API setup with Instagram login**.
+3. Masuk ke app → menu **Instagram → API setup with Unified login** (dulu namanya *API setup with Instagram login*). **URL pengalihan** di bagian 1 nggak perlu diisi.
 4. Bagian **1. Generate access tokens → Add account** → login pakai @ejjaarf → setujui semua izin (basic, messages, comments).
    **Kalau mentok di sini:**
    - *"Insufficient developer role"* → buka **App roles → Roles → Add People → Instagram Tester**, isi `ejjaarf`. Terus terima undangannya di Instagram (web: Settings → Apps and websites → **Tester invites** → Accept, atau buka `instagram.com/accounts/manage_access/`). Habis itu ulangi **Add account**.
    - Popup login nggak muncul atau langsung ketutup → izinkan popup buat developers.facebook.com, atau coba di jendela incognito.
    - Yang kelogin malah akun IG lain → logout dulu dari instagram.com di browser yang sama, terus ulangi.
    - Akun harus **publik** dan tipenya **Business/Creator**.
-5. Klik **Generate token** di sebelah @ejjaarf, terus copy token-nya (diawali `IGAA…`). Token ini **jangan dikirim ke siapa pun**, termasuk ke chat. Nanti cuma lo tempel di dashboard.
+5. Klik **Generate token** di sebelah @ejjaarf, terus copy token-nya (diawali `EAA…` untuk Unified login, atau `IGAA…` untuk Instagram login — dua-duanya didukung). Token ini **jangan dikirim ke siapa pun**, termasuk ke chat. Nanti cuma lo tempel di dashboard.
 6. Bagian webhooks **dilewati aja**. App ini nggak pakai webhook.
 7. **App settings → Basic**: isi
    - Privacy Policy URL: `https://ig-autodm-teal.vercel.app/privacy.html` (halamannya udah ada di project ini)

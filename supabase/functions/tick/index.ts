@@ -48,16 +48,21 @@ Deno.serve(async (req) => {
 
   const { data: acct } = await db.from("ig_account").select("*").maybeSingle();
   if (!acct) return Response.json({ ok: false, reason: "akun IG belum disimpan" });
-  let token: string = acct.access_token;
+  const ctx: ig.Ctx = {
+    token: acct.access_token,
+    host: (acct.api_host ?? "instagram") as ig.Host,
+    igId: acct.ig_user_id,
+    msgNode: acct.msg_node ?? acct.ig_user_id,
+  };
   const me: string = acct.ig_user_id;
 
-  // --- 3) refresh token kalau udah > 7 hari
-  if (!acct.token_refreshed_at || Date.now() - new Date(acct.token_refreshed_at).getTime() > 7 * DAY) {
+  // --- 3) refresh token (khusus token Instagram Login) kalau udah > 7 hari
+  if (ctx.host === "instagram" && (!acct.token_refreshed_at || Date.now() - new Date(acct.token_refreshed_at).getTime() > 7 * DAY)) {
     try {
-      const r = await ig.refreshToken(token);
-      token = r.access_token;
+      const r = await ig.refreshToken(ctx);
+      ctx.token = r.access_token;
       await db.from("ig_account").update({
-        access_token: token,
+        access_token: ctx.token,
         token_refreshed_at: new Date().toISOString(),
         token_expires_at: new Date(Date.now() + r.expires_in * 1000).toISOString(),
       }).eq("id", 1);
@@ -75,7 +80,7 @@ Deno.serve(async (req) => {
   try {
     const mediaIds = new Set(automations.filter((a) => a.media_id).map((a) => a.media_id!));
     if (automations.some((a) => a.media_id === null)) {
-      const recent = await ig.listMedia(token, me, 5);
+      const recent = await ig.listMedia(ctx, 5);
       for (const m of recent) {
         if (Date.now() - new Date(m.timestamp).getTime() < SEVEN_DAYS) mediaIds.add(m.id);
       }
@@ -86,7 +91,7 @@ Deno.serve(async (req) => {
       if (outOfTime()) break;
       let comments: ig.Comment[] = [];
       try {
-        comments = await ig.listComments(token, mediaId);
+        comments = await ig.listComments(ctx, mediaId);
       } catch (e) {
         await log("error", `Gagal ambil komen media ${mediaId}`, { message: String(e) });
         continue;
@@ -133,7 +138,7 @@ Deno.serve(async (req) => {
       }).select().single();
       if (insErr || !lead) continue; // kemungkinan race / duplikat
       stats.newLeads++;
-      await openConversation(a, lead as Lead, token, me, stats);
+      await openConversation(a, lead as Lead, ctx, stats);
     }
   } catch (e) {
     stats.errors++;
@@ -158,7 +163,7 @@ Deno.serve(async (req) => {
         continue;
       }
       try {
-        await checkReply(a, lead, token, me, stats);
+        await checkReply(a, lead, ctx, stats);
       } catch (e) {
         stats.errors++;
         await db.from("leads").update({ error: String(e).slice(0, 500) }).eq("id", lead.id); // touch updated_at -> round robin
@@ -172,7 +177,7 @@ Deno.serve(async (req) => {
   return Response.json({ ok: true, ...stats, ms: Date.now() - started });
 });
 
-async function openConversation(a: Automation, lead: Lead, token: string, me: string, stats: Record<string, number>) {
+async function openConversation(a: Automation, lead: Lead, ctx: ig.Ctx, stats: Record<string, number>) {
   const vars = { username: lead.commenter_username ?? "" };
   let publicOk = false;
 
@@ -180,7 +185,7 @@ async function openConversation(a: Automation, lead: Lead, token: string, me: st
   const pub = pickRandom(a.public_replies.filter((s) => s.trim()));
   if (pub) {
     try {
-      await ig.replyToComment(token, lead.comment_id, fill(pub, vars));
+      await ig.replyToComment(ctx, lead.comment_id, fill(pub, vars));
       publicOk = true;
     } catch (e) {
       await log("warn", "Gagal bales komen publik", { comment: lead.comment_id, message: String(e) });
@@ -193,10 +198,10 @@ async function openConversation(a: Automation, lead: Lead, token: string, me: st
   try {
     let r;
     try {
-      r = await ig.sendPrivateReply(token, me, lead.comment_id, { text, quick_replies: quick });
+      r = await ig.sendPrivateReply(ctx, lead.comment_id, { text, quick_replies: quick });
     } catch (e) {
       if (e instanceof ig.IgError && e.status === 400 && /quick|reply|param/i.test(e.message)) {
-        r = await ig.sendPrivateReply(token, me, lead.comment_id, {
+        r = await ig.sendPrivateReply(ctx, lead.comment_id, {
           text: fill(`${a.dm_opening}\n\nBales "LINK" ya biar langsung aku kirim 👇`, vars),
         });
       } else throw e;
@@ -212,10 +217,11 @@ async function openConversation(a: Automation, lead: Lead, token: string, me: st
   }
 }
 
-async function checkReply(a: Automation, lead: Lead, token: string, me: string, stats: Record<string, number>) {
-  const msgs = await ig.latestMessagesWith(token, me, lead.igsid!);
+async function checkReply(a: Automation, lead: Lead, ctx: ig.Ctx, stats: Record<string, number>) {
+  const me = ctx.igId;
+  const msgs = await ig.latestMessagesWith(ctx, lead.igsid!);
   const since = new Date(lead.last_out_at ?? 0).getTime();
-  const reply = msgs.find((m) => m.from?.id && m.from.id !== me && new Date(m.created_time).getTime() > since);
+  const reply = msgs.find((m) => m.from?.id && m.from.id !== me && m.from.id !== ctx.msgNode && new Date(m.created_time).getTime() > since);
   if (!reply) {
     await db.from("leads").update({ error: null }).eq("id", lead.id); // touch -> round robin
     return;
@@ -225,12 +231,12 @@ async function checkReply(a: Automation, lead: Lead, token: string, me: string, 
   const vars = { username: lead.commenter_username ?? "" };
   let follows = true;
   if (a.require_follow) {
-    const p = await ig.getProfile(token, lead.igsid!);
+    const p = await ig.getProfile(ctx, lead.igsid!);
     follows = p.is_user_follow_business === true;
   }
 
   if (follows) {
-    await ig.sendDm(token, me, lead.igsid!, { text: fill(a.link_message, vars) });
+    await ig.sendDm(ctx, lead.igsid!, { text: fill(a.link_message, vars) });
     await db.from("leads").update({ status: "link_sent", last_in_at: reply.created_time, last_out_at: nowIso, error: null }).eq("id", lead.id);
     stats.linksSent++;
     return;
@@ -241,7 +247,7 @@ async function checkReply(a: Automation, lead: Lead, token: string, me: string, 
     await db.from("leads").update({ status: "expired", follow_checks: checks, last_in_at: reply.created_time, error: "Batas cek follow habis" }).eq("id", lead.id);
     return;
   }
-  await ig.sendDm(token, me, lead.igsid!, {
+  await ig.sendDm(ctx, lead.igsid!, {
     text: fill(a.follow_prompt, vars),
     quick_replies: [{ content_type: "text", title: a.follow_button_label.slice(0, 20), payload: `CHECK_FOLLOW:${lead.id}` }],
   });

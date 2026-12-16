@@ -379,8 +379,9 @@ function Settings() {
   const save = async () => {
     setBusy(true); setMsg("");
     try {
-      const r = await admin<{ username: string }>("save_token", { token });
-      setMsg(`Tersambung ke @${r.username} ✅`);
+      const r = await admin<{ username: string; mode: string; test: Record<string, string> }>("save_token", { token });
+      const t = Object.entries(r.test ?? {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
+      setMsg(`Tersambung ke @${r.username} ✅ (${r.mode}) — ${t}`);
       setToken("");
       load();
     } catch (e: any) { setMsg(`Gagal: ${e.message}`); }
@@ -405,8 +406,8 @@ function Settings() {
           <p>Tersambung ke <b>@{acct.username}</b> · token di-refresh {fmtTime(acct.token_refreshed_at)}
             {acct.token_expires_at && <> · berlaku sampai {fmtTime(acct.token_expires_at)}</>}</p>
         ) : <p className="muted">Belum ada akun tersambung.</p>}
-        <label>Access token Instagram (dari Meta App → Instagram → API setup with Instagram login → Generate token)
-          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="IGAA…" autoComplete="off" />
+        <label>Access token (Meta App → Instagram → API setup → Buat token akses → Generate token). Bisa diawali EAA… atau IGAA…
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="EAA… / IGAA…" autoComplete="off" />
         </label>
         <p className="hint">Token disimpan di database dan nggak pernah dikirim balik ke browser. Sistem nge-refresh otomatis tiap 7 hari.</p>
         <div className="row gap">

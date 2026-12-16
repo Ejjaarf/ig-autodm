@@ -1,30 +1,35 @@
-// Pembungkus kecil Instagram API (Instagram API with Instagram Login, host graph.instagram.com)
+// Pembungkus Instagram API. Mendukung 2 jenis token:
+//  - IGAA… (Instagram Login)            -> graph.instagram.com, node pesan = IG user id
+//  - EAA…  (Unified / Facebook Login)   -> graph.facebook.com,  node pesan = Page id (atau IG id kalau tanpa Page)
 
 export const GRAPH_VERSION = Deno.env.get("IG_GRAPH_VERSION") ?? "v25.0";
-const BASE = `https://graph.instagram.com/${GRAPH_VERSION}`;
+
+export type Host = "instagram" | "facebook";
+export type Ctx = { token: string; host: Host; igId: string; msgNode: string };
+
+const base = (h: Host) =>
+  h === "instagram" ? `https://graph.instagram.com/${GRAPH_VERSION}` : `https://graph.facebook.com/${GRAPH_VERSION}`;
 
 export class IgError extends Error {
   constructor(message: string, public status: number, public body: unknown) {
     super(message);
   }
-  get code(): number | undefined {
-    // deno-lint-ignore no-explicit-any
-    return (this.body as any)?.error?.code;
-  }
 }
 
 async function call<T>(
+  host: Host,
   method: "GET" | "POST",
   path: string,
   token: string,
   opts: { query?: Record<string, string>; json?: unknown } = {},
 ): Promise<T> {
-  const url = new URL(path.startsWith("http") ? path : `${BASE}/${path.replace(/^\//, "")}`);
+  const url = new URL(path.startsWith("http") ? path : `${base(host)}/${path.replace(/^\//, "")}`);
   for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
+  if (host === "facebook" && !url.searchParams.has("access_token")) url.searchParams.set("access_token", token);
   const res = await fetch(url, {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...(host === "instagram" ? { Authorization: `Bearer ${token}` } : {}),
       ...(opts.json ? { "Content-Type": "application/json" } : {}),
     },
     body: opts.json ? JSON.stringify(opts.json) : undefined,
@@ -40,16 +45,91 @@ async function call<T>(
   return body as T;
 }
 
-export type Me = { user_id: string; username: string; id?: string };
-export const getMe = (t: string) =>
-  call<Me>("GET", "me", t, { query: { fields: "user_id,username" } });
+const c = <T>(ctx: Ctx, method: "GET" | "POST", path: string, opts?: { query?: Record<string, string>; json?: unknown }) =>
+  call<T>(ctx.host, method, path, ctx.token, opts);
 
+// ---------- deteksi akun dari token ----------
+export type Resolved = Ctx & { username: string; expiresAt: string | null; mode: string };
+
+export async function resolveAccount(rawToken: string): Promise<Resolved> {
+  const token = rawToken.trim();
+  const tried: string[] = [];
+
+  if (token.startsWith("IG")) {
+    const me = await call<{ user_id: string; username: string }>("instagram", "GET", "me", token, {
+      query: { fields: "user_id,username" },
+    });
+    let expiresAt: string | null = null;
+    let finalToken = token;
+    try {
+      const r = await refreshToken({ token, host: "instagram", igId: me.user_id, msgNode: me.user_id });
+      finalToken = r.access_token;
+      expiresAt = new Date(Date.now() + r.expires_in * 1000).toISOString();
+    } catch { /* token <24 jam belum bisa di-refresh */ }
+    return { token: finalToken, host: "instagram", igId: me.user_id, msgNode: me.user_id, username: me.username, expiresAt, mode: "instagram-login" };
+  }
+
+  // Token Facebook (EAA…)
+  const expiresAt = await fbExpiry(token);
+
+  // a) token yang langsung mewakili akun IG (Unified login)
+  try {
+    const me = await call<{ id: string; username?: string }>("facebook", "GET", "me", token, { query: { fields: "id,username" } });
+    if (me.username) {
+      return { token, host: "facebook", igId: me.id, msgNode: me.id, username: me.username, expiresAt, mode: "unified-ig" };
+    }
+  } catch (e) { tried.push(`me: ${String(e)}`); }
+
+  // b) token user/system user -> cari Page yang terhubung ke IG
+  try {
+    // deno-lint-ignore no-explicit-any
+    const pages: any = await call("facebook", "GET", "me/accounts", token, {
+      query: { fields: "id,name,access_token,instagram_business_account{id,username}", limit: "100" },
+    });
+    // deno-lint-ignore no-explicit-any
+    const p = (pages.data ?? []).find((x: any) => x.instagram_business_account);
+    if (p) {
+      return {
+        token: p.access_token ?? token, host: "facebook", igId: p.instagram_business_account.id,
+        msgNode: p.id, username: p.instagram_business_account.username ?? "", expiresAt, mode: "facebook-page",
+      };
+    }
+    tried.push(`me/accounts: ${(pages.data ?? []).length} page, tidak ada yang terhubung ke IG`);
+  } catch (e) { tried.push(`me/accounts: ${String(e)}`); }
+
+  // c) Page token langsung
+  try {
+    // deno-lint-ignore no-explicit-any
+    const pg: any = await call("facebook", "GET", "me", token, { query: { fields: "id,name,instagram_business_account{id,username}" } });
+    if (pg.instagram_business_account) {
+      return {
+        token, host: "facebook", igId: pg.instagram_business_account.id, msgNode: pg.id,
+        username: pg.instagram_business_account.username ?? "", expiresAt, mode: "facebook-page-token",
+      };
+    }
+    tried.push("me (page): tidak ada instagram_business_account");
+  } catch (e) { tried.push(`me (page): ${String(e)}`); }
+
+  throw new Error(`Token kebaca, tapi akun Instagram-nya nggak ketemu. Detail: ${tried.join(" | ")}`);
+}
+
+async function fbExpiry(token: string): Promise<string | null> {
+  try {
+    // deno-lint-ignore no-explicit-any
+    const r: any = await call("facebook", "GET", "debug_token", token, { query: { input_token: token } });
+    const exp = r?.data?.expires_at;
+    if (!exp) return null; // 0 = tidak kedaluwarsa
+    return new Date(exp * 1000).toISOString();
+  } catch { return null; }
+}
+
+// ---------- endpoint ----------
 export type Media = {
   id: string; caption?: string; media_type: string; media_url?: string;
   thumbnail_url?: string; permalink: string; timestamp: string;
 };
-export const listMedia = (t: string, igUserId: string, limit = 12) =>
-  call<{ data: Media[] }>("GET", `${igUserId}/media`, t, {
+export const listMedia = (ctx: Ctx, limit = 12) =>
+  c<{ data: Media[] }>(ctx, "GET", `${ctx.igId}/media`, {
     query: { fields: "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp", limit: String(limit) },
   }).then((r) => r.data ?? []);
 
@@ -57,15 +137,15 @@ export type Comment = {
   id: string; text?: string; timestamp: string; username?: string;
   from?: { id: string; username?: string };
 };
-export async function listComments(t: string, mediaId: string, maxPages = 2): Promise<Comment[]> {
+export async function listComments(ctx: Ctx, mediaId: string, maxPages = 2): Promise<Comment[]> {
   const out: Comment[] = [];
   let next: string | undefined = undefined;
   let page = 0;
   do {
     // deno-lint-ignore no-explicit-any
     const r: any = next
-      ? await call("GET", next, t)
-      : await call("GET", `${mediaId}/comments`, t, {
+      ? await c(ctx, "GET", next)
+      : await c(ctx, "GET", `${mediaId}/comments`, {
           query: { fields: "id,text,timestamp,username,from{id,username}", limit: "50" },
         });
     out.push(...(r.data ?? []));
@@ -75,45 +155,56 @@ export async function listComments(t: string, mediaId: string, maxPages = 2): Pr
   return out;
 }
 
-export const replyToComment = (t: string, commentId: string, message: string) =>
-  call<{ id: string }>("POST", `${commentId}/replies`, t, { query: { message } });
+export const replyToComment = (ctx: Ctx, commentId: string, message: string) =>
+  c<{ id: string }>(ctx, "POST", `${commentId}/replies`, { query: { message } });
 
 export type QuickReply = { content_type: "text"; title: string; payload: string };
 export type OutMessage = { text: string; quick_replies?: QuickReply[] };
 
-export const sendPrivateReply = (t: string, igUserId: string, commentId: string, message: OutMessage) =>
-  call<{ recipient_id: string; message_id: string }>("POST", `${igUserId}/messages`, t, {
+export const sendPrivateReply = (ctx: Ctx, commentId: string, message: OutMessage) =>
+  c<{ recipient_id: string; message_id: string }>(ctx, "POST", `${ctx.msgNode}/messages`, {
     json: { recipient: { comment_id: commentId }, message },
   });
 
-export const sendDm = (t: string, igUserId: string, igsid: string, message: OutMessage) =>
-  call<{ recipient_id: string; message_id: string }>("POST", `${igUserId}/messages`, t, {
+export const sendDm = (ctx: Ctx, igsid: string, message: OutMessage) =>
+  c<{ recipient_id: string; message_id: string }>(ctx, "POST", `${ctx.msgNode}/messages`, {
     json: { recipient: { id: igsid }, message },
   });
 
 export type Profile = { username?: string; is_user_follow_business?: boolean };
-export const getProfile = (t: string, igsid: string) =>
-  call<Profile>("GET", igsid, t, { query: { fields: "username,is_user_follow_business" } });
+export const getProfile = (ctx: Ctx, igsid: string) =>
+  c<Profile>(ctx, "GET", igsid, { query: { fields: "username,is_user_follow_business" } });
 
 export type ConvMessage = { id: string; created_time: string; from?: { id: string; username?: string }; message?: string };
-export async function latestMessagesWith(t: string, igUserId: string, igsid: string): Promise<ConvMessage[]> {
+export async function latestMessagesWith(ctx: Ctx, igsid: string): Promise<ConvMessage[]> {
   // deno-lint-ignore no-explicit-any
-  const convs: any = await call("GET", `${igUserId}/conversations`, t, {
+  const convs: any = await c(ctx, "GET", `${ctx.msgNode}/conversations`, {
     query: { platform: "instagram", user_id: igsid, fields: "id" },
   });
   const convId = convs?.data?.[0]?.id;
   if (!convId) return [];
   // deno-lint-ignore no-explicit-any
-  const c: any = await call("GET", convId, t, {
+  const r: any = await c(ctx, "GET", convId, {
     query: { fields: "messages.limit(10){id,created_time,from,message}" },
   });
-  return c?.messages?.data ?? [];
+  return r?.messages?.data ?? [];
 }
 
-export const refreshToken = (t: string) =>
+/** Cek cepat setelah simpan token: bisa baca post & inbox? */
+export async function selfTest(ctx: Ctx): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  try { out.media = `ok (${(await listMedia(ctx, 3)).length} post)`; } catch (e) { out.media = `GAGAL: ${String(e)}`; }
+  try {
+    // deno-lint-ignore no-explicit-any
+    const r: any = await c(ctx, "GET", `${ctx.msgNode}/conversations`, { query: { platform: "instagram", limit: "1" } });
+    out.inbox = `ok (${(r.data ?? []).length} percakapan terbaca)`;
+  } catch (e) { out.inbox = `GAGAL: ${String(e)}`; }
+  return out;
+}
+
+/** Refresh hanya untuk token Instagram Login (IGAA). Token Facebook tidak perlu. */
+export const refreshToken = (ctx: Ctx) =>
   call<{ access_token: string; expires_in: number }>(
-    "GET",
-    "https://graph.instagram.com/refresh_access_token",
-    t,
-    { query: { grant_type: "ig_refresh_token", access_token: t } },
+    "instagram", "GET", "https://graph.instagram.com/refresh_access_token", ctx.token,
+    { query: { grant_type: "ig_refresh_token", access_token: ctx.token } },
   );
