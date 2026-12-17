@@ -177,7 +177,9 @@ export const replyToComment = (ctx: Ctx, commentId: string, message: string) =>
   c<{ id: string }>(ctx, "POST", `${commentId}/replies`, { query: { message } });
 
 export type QuickReply = { content_type: "text"; title: string; payload: string };
-export type OutMessage = { text: string; quick_replies?: QuickReply[] };
+export type OutMessage =
+  | { text: string; quick_replies?: QuickReply[] }
+  | { attachment: { type: "template"; payload: Record<string, unknown> } };
 
 export const sendPrivateReply = (ctx: Ctx, commentId: string, message: OutMessage) =>
   c<{ recipient_id: string; message_id: string }>(ctx, "POST", `${ctx.msgNode}/messages`, {
@@ -226,3 +228,9 @@ export const refreshToken = (ctx: Ctx) =>
     "instagram", "GET", "https://graph.instagram.com/refresh_access_token", ctx.token,
     { query: { grant_type: "ig_refresh_token", access_token: ctx.token } },
   );
+
+/** Langganan webhook untuk akun IG ini (Unified/Facebook: POST /{ig-id}/subscribed_apps). */
+export const subscribeApp = (ctx: Ctx, fields: string[]) =>
+  c<unknown>(ctx, "POST", `${ctx.host === "instagram" ? "me" : ctx.igId}/subscribed_apps`, {
+    query: { subscribed_fields: fields.join(",") },
+  });

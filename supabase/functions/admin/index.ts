@@ -60,6 +60,29 @@ Deno.serve(async (req) => {
       return json({ test: await ig.selfTest(ctx) });
     }
 
+    if (action === "subscribe_webhook") {
+      // deno-lint-ignore no-explicit-any
+      const r: any = await ig.subscribeApp(ctx, ["comments", "messages", "messaging_postbacks"]);
+      await db.from("run_log").insert({ level: "info", message: "Akun IG di-subscribe ke webhook", detail: r });
+      return json({ ok: true, result: r });
+    }
+
+    if (action === "set_button_style") {
+      const style = p.style === "template" ? "template" : "quick";
+      await db.from("app_config").upsert({ key: "button_style", value: style });
+      return json({ ok: true, style });
+    }
+
+    if (action === "webhook_status") {
+      const { data: last } = await db.from("webhook_events").select("at, processed, note").order("at", { ascending: false }).limit(5);
+      const { data: st } = await db.from("app_config").select("value").eq("key", "button_style").maybeSingle();
+      const { data: vt } = await db.from("app_config").select("value").eq("key", "webhook_verify_token").maybeSingle();
+      return json({
+        last: last ?? [], button_style: st?.value ?? "quick", secret_set: Boolean(Deno.env.get("META_APP_SECRET")),
+        callback_url: `${URL_}/functions/v1/webhook`, verify_token: vt?.value ?? "",
+      });
+    }
+
     if (action === "run_now") {
       const r = await fetch(`${URL_}/functions/v1/tick`, {
         method: "POST",

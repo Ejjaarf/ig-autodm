@@ -416,6 +416,57 @@ function Settings() {
         </div>
         {msg && <p className={msg.startsWith("Gagal") ? "err" : "ok"}>{msg}</p>}
       </div>
+      {acct && <WebhookPanel />}
     </section>
+  );
+}
+
+function WebhookPanel() {
+  const [st, setSt] = useState<any>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => admin("webhook_status").then(setSt).catch((e) => setMsg(`Gagal: ${e.message}`));
+  useEffect(() => { load(); }, []);
+
+  const act = async (action: string, payload: Record<string, unknown> = {}) => {
+    setBusy(true); setMsg("");
+    try {
+      const r = await admin(action, payload);
+      setMsg(`Berhasil: ${JSON.stringify(r)}`);
+      load();
+    } catch (e: any) { setMsg(`Gagal: ${e.message}`); }
+    setBusy(false);
+  };
+
+  if (!st) return <div className="card form"><h3>Webhook</h3><p className="muted">Memuat…</p>{msg && <p className="err">{msg}</p>}</div>;
+  return (
+    <div className="card form">
+      <h3>Webhook (real-time)</h3>
+      <p className="hint">Isi 2 nilai ini di Meta App → Instagram → API setup → 3. Konfigurasi webhook.</p>
+      <label>Callback URL<input readOnly value={st.callback_url} onFocus={(e) => e.target.select()} /></label>
+      <label>Verify token<input readOnly value={st.verify_token} onFocus={(e) => e.target.select()} /></label>
+      <p className="small">App Secret di server: {st.secret_set ? <b className="ok">sudah diisi ✅</b> : <b className="err">belum diisi</b>}</p>
+      <div className="row gap">
+        <button className="ghost" disabled={busy} onClick={() => act("subscribe_webhook")}>Langganan webhook untuk akun ini</button>
+        <button className="ghost" disabled={busy} onClick={load}>Muat ulang</button>
+      </div>
+
+      <h3 className="sec">Gaya tombol di DM</h3>
+      <div className="row gap">
+        <label className="check"><input type="radio" checked={st.button_style !== "template"} onChange={() => act("set_button_style", { style: "quick" })} /> Chip (quick reply)</label>
+        <label className="check"><input type="radio" checked={st.button_style === "template"} onChange={() => act("set_button_style", { style: "template" })} /> Tombol kotak (butuh webhook jalan)</label>
+      </div>
+      <p className="hint">Tombol kotak cuma kebaca lewat webhook. Pakai setelah event di bawah terbukti masuk.</p>
+
+      <h3 className="sec">Event terakhir dari Meta</h3>
+      {st.last.length === 0 ? <p className="muted">Belum ada event masuk.</p> : (
+        <table><tbody>
+          {st.last.map((e: any, i: number) => (
+            <tr key={i}><td className="nowrap">{fmtTime(e.at)}</td><td>{e.processed ? "✅" : "⚠️"}</td><td className="small">{e.note}</td></tr>
+          ))}
+        </tbody></table>
+      )}
+      {msg && <p className={msg.startsWith("Gagal") ? "err" : "ok"}>{msg}</p>}
+    </div>
   );
 }
